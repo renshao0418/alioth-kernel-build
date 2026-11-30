@@ -1,0 +1,399 @@
+name: Build alioth (SukiSU-Nova + SuSFS)
+
+on:
+  push:
+    branches: [ci/nova]
+  workflow_dispatch:
+    inputs:
+      ksu_mode:
+        description: "是否集成 KernelSU"
+        type: choice
+        options:
+          - ksu
+          - none
+        default: ksu
+      ksu_flavor:
+        description: "generic=普通 KSU；susfs=任意支持 SuSFS 的 KSU 分支（含 KPM/隐藏选项）；bakasu=固定 BakaSU（参考仓库方案）"
+        type: choice
+        options:
+          - generic
+          - susfs
+          - bakasu
+        default: generic
+      ksu_repo:
+        description: "KSU 仓库（generic 时生效），如 tiann/KernelSU、Baka-SU/BakaSU、ReSukiSU/ReSukiSU"
+        required: false
+        default: tiann/KernelSU
+      ksu_ref:
+        description: "KSU 分支/标签/提交，如 v0.9.5、main、v3.3.1"
+        required: false
+        default: v0.9.5
+      ksu_patch:
+        description: "generic 模式额外补丁；只有内核/KSU 自带 SuSFS 时才选 susfs-419"
+        type: choice
+        options:
+          - none
+          - susfs-419
+        default: none
+      kpm_patch:
+        description: "是否对 Image 执行 SukiSU patch_linux（BakaSU/SukiSU 系可开）"
+        type: choice
+        options:
+          - "false"
+          - "true"
+        default: "false"
+      kernel_repo:
+        description: "alioth 内核源码仓库"
+        required: false
+        default: coolzyd9107/android_kernel_xiaomi_sm8250
+      kernel_ref:
+        description: "内核分支/标签/提交"
+        required: false
+        default: e001a3a3e5fdf424bcb83b3ce285d1eb3c114fdd
+      device:
+        description: "设备代号（defconfig 前缀）"
+        required: false
+        default: alioth
+      manager_repo:
+        description: "管理器 APK 来源仓库，留空则用 ksu_repo；无 release 时自动跳过"
+        required: false
+        default: ""
+      build_name:
+        description: "产物名备注（可选）"
+        required: false
+        default: ""
+      cgroup_v2:
+        description: "强制启用并校验 cgroup v2"
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "true"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alioth-${{ github.ref }}-${{ 'SukiSU-Nova/SukiSU-Nova' }}-${{ 'builtin-new' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ 'alioth' }} / KSU=${{ 'ksu' == 'ksu' && ('susfs' == 'bakasu' && 'BakaSU' || format('{0}@{1}', 'SukiSU-Nova/SukiSU-Nova', 'builtin-new')) || 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      KSU_MODE: ${{ 'ksu' }}
+      KSU_FLAVOR: ${{ 'susfs' }}
+      KSU_REPO: ${{ 'SukiSU-Nova/SukiSU-Nova' }}
+      KSU_REF: ${{ 'builtin-new' }}
+      KSU_PATCH: ${{ 'susfs-419' }}
+      KPM_PATCH: ${{ 'false' }}
+      KERNEL_REPO: ${{ 'coolzyd9107/android_kernel_xiaomi_sm8250' }}
+      KERNEL_REF: ${{ 'e001a3a3e5fdf424bcb83b3ce285d1eb3c114fdd' }}
+      DEVICE: ${{ 'alioth' }}
+      MANAGER_REPO: ${{ 'SukiSU-Nova/SukiSU-Nova' }}
+      BUILD_NAME: ${{ 'nova-susfs' }}
+      CGROUP_V2: ${{ 'true' }}
+      BAKASU_REF: d5e9e025b8b49155f8014684d64c91742b465f65
+      SUSFS_PATCH_URL: https://raw.githubusercontent.com/duchuzzz/alioth-bakasu-build/3677d2988394f208dee8b69fc9df12599b5a19df/patch-susfs-419.patch
+
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ 'coolzyd9107/android_kernel_xiaomi_sm8250' }}
+          ref: ${{ 'e001a3a3e5fdf424bcb83b3ce285d1eb3c114fdd' }}
+          path: kernel
+          fetch-depth: 1
+
+      - name: Checkout pinned BakaSU
+        if: false
+        uses: actions/checkout@v4
+        with:
+          repository: Baka-SU/BakaSU
+          ref: ${{ env.BAKASU_REF }}
+          path: kernel/KernelSU
+          fetch-depth: 1
+
+      - name: Prepare build host
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential git curl wget bison flex zip bc cpio ccache \
+            libssl-dev libelf-dev python-is-python3 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            lz4 zstd xz-utils
+          mkdir -p "$HOME/zyc-clang"
+          curl -fL --retry 3 -o /tmp/zyc-clang.tar.gz \
+            https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260510-release/Clang-16.0.6-20260510.tar.gz
+          tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/zyc-clang"
+          test -x "$HOME/zyc-clang/bin/clang"
+          "$HOME/zyc-clang/bin/clang" --version | head -n 3
+
+      - name: Integrate KernelSU
+        if: true
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          if [[ "$KSU_FLAVOR" == "bakasu" ]]; then
+            echo "Using pinned BakaSU: $BAKASU_REF"
+            test -d KernelSU/kernel
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -qF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+              printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+              printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+            test -f fs/susfs.c
+            test -f KernelSU/kernel/feature/selinux_hide.c
+            git -C KernelSU rev-parse HEAD
+          else
+            # 部分 KSU 分支的 setup.sh 会把仓库 clone 成以仓库名命名的目录，
+            # 随后却 cd KernelSU 导致失败；这里统一手动集成，兼容分支/标签/提交。
+            if ! git clone --depth=1 --branch "$KSU_REF" \
+                 "https://github.com/${KSU_REPO}.git" KernelSU; then
+              rm -rf KernelSU
+              git clone "https://github.com/${KSU_REPO}.git" KernelSU
+              git -C KernelSU checkout "$KSU_REF"
+            fi
+            test -d KernelSU/kernel || { echo "::error::${KSU_REPO}@${KSU_REF} 缺少 kernel/ 目录"; exit 1; }
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -qF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+              printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+              printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+            git -C KernelSU rev-parse HEAD
+          fi
+
+      - name: Backport SuSFS process flags (4.19)
+        working-directory: kernel
+        if: true
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "$SUSFS_PATCH_URL" -o /tmp/patch-susfs-419.patch
+          git apply --check /tmp/patch-susfs-419.patch
+          git apply /tmp/patch-susfs-419.patch
+          grep -q '#define TIF_PROC_NO_SU 34' include/linux/susfs_def.h
+
+      - name: Prepare build script
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          cp "$GITHUB_WORKSPACE/ci/config/cgroupv2.config" .ci-extra.config
+          if [[ "$KSU_MODE" == "ksu" ]]; then
+            printf 'CONFIG_KPROBES=y\nCONFIG_KPROBE_EVENTS=y\n' >> .ci-extra.config
+          fi
+
+          CGROUP_V2="$CGROUP_V2" KSU_MODE="$KSU_MODE" KSU_FLAVOR="$KSU_FLAVOR" \
+          KPM_PATCH="$KPM_PATCH" AK3_DIR="$GITHUB_WORKSPACE/ci/ak3" python3 - <<'PY'
+          import os, re, sys
+
+          path = "build-miui.sh"
+          s = open(path, encoding="utf-8").read()
+
+          # 1) 禁止脚本自己拉取 ReSukiSU（KSU 已在前面集成）
+          old_fetch = 'curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash'
+          if old_fetch not in s:
+              sys.exit("build-miui.sh 结构变化：找不到 ReSukiSU 拉取行")
+          s = s.replace(old_fetch, 'echo "KernelSU already integrated by workflow"')
+
+          # 1.5) 原 AstideLabs/AnyKernel3 仓库已删除，改用本仓库内置的 AK3
+          old_clone = ('git clone https://github.com/AstideLabs/AnyKernel3 '
+                       '-b master --single-branch --depth=1 anykernel')
+          if old_clone not in s:
+              sys.exit("build-miui.sh 结构变化：找不到 AnyKernel3 clone 行")
+          s = s.replace(old_clone, 'cp -a "%s" anykernel' % os.environ["AK3_DIR"])
+
+          # 2) generic 分支使用最小 KSU 配置；susfs/bakasu 保留 SuSFS 配置块
+          if os.environ["KSU_FLAVOR"] == "generic":
+              pat = re.compile(
+                  r"if \[ \$KSU_ENABLE -eq 1 \]; then\n"
+                  r"    scripts/config --file out/\.config \\\n"
+                  r".*?\nelse", re.S)
+              new = ("if [ $KSU_ENABLE -eq 1 ]; then\n"
+                     "    scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS\n"
+                     "else")
+              s, n = pat.subn(new, s, count=1)
+              if n != 1:
+                  sys.exit("build-miui.sh 结构变化：找不到 KSU 配置块")
+
+          # 3) 不需要 KPM 时整块跳过 patch_linux，避免误删 Image；BakaSU 与参考仓库一致强制启用
+          kpm_skip = (os.environ["KPM_PATCH"] != "true"
+                      and os.environ["KSU_FLAVOR"] != "bakasu")
+          if kpm_skip:
+              start = s.find("# Patch for SukiSU KPM support.")
+              if start != -1:
+                  end = s.find("cd -", start)
+                  fi = s.find("\nfi", end)
+                  if end == -1 or fi == -1:
+                      sys.exit("build-miui.sh 结构变化：无法定位 KPM 补丁块")
+                  s = s[:start] + ": # KPM patch skipped\n" + s[fi + 3:]
+
+          # 4) 在 defconfig 之后注入 cgroup v2 片段并 olddefconfig
+          if os.environ["CGROUP_V2"] == "true":
+              marker = "make $MAKE_ARGS ${TARGET_DEVICE}_defconfig"
+              if s.count(marker) != 1:
+                  sys.exit("build-miui.sh 结构变化：找不到 defconfig 行")
+              s = s.replace(
+                  marker,
+                  marker + "\ncat .ci-extra.config >> out/.config\nmake $MAKE_ARGS olddefconfig",
+                  1)
+
+          open(path, "w", encoding="utf-8").write(s)
+          print("build-miui.sh patched")
+
+          checks = [
+              "KernelSU already integrated by workflow",
+              'cp -a "%s" anykernel' % os.environ["AK3_DIR"],
+              "make $MAKE_ARGS olddefconfig" if os.environ["CGROUP_V2"] == "true" else None,
+              "KPM patch skipped" if kpm_skip else None,
+          ]
+          for c in checks:
+              if c and c not in s:
+                  sys.exit(f"补丁校验失败：缺少 {c!r}")
+          PY
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          set -o pipefail
+          arg=ksu
+          [[ "$KSU_MODE" == "ksu" ]] || arg=none
+          bash build-miui.sh "$DEVICE" "$arg" 2>&1 | tee build.log
+
+      - name: Verify config and collect artifacts
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          cfg=out/.config
+          test -s out/arch/arm64/boot/Image
+          test -s out/arch/arm64/boot/dtb
+          test -s out/arch/arm64/boot/dtbo.img
+          test -n "$(ls ./*.zip 2>/dev/null)"
+
+          fail=0
+          check() {
+            local opt="$1"
+            if ! grep -qx "CONFIG_${opt}=y" "$cfg"; then
+              echo "::error::缺少 CONFIG_${opt}=y"
+              fail=1
+            fi
+          }
+
+          if [[ "$CGROUP_V2" == "true" ]]; then
+            for opt in CGROUPS CGROUP_SCHED CPUSETS MEMCG MEMCG_SWAP BLK_CGROUP \
+                       CGROUP_CPUACCT CGROUP_FREEZER CGROUP_PIDS CGROUP_BPF \
+                       CGROUP_DEVICE CGROUP_NET_CLASSID CGROUP_NET_PRIO PSI; do
+              check "$opt"
+            done
+          fi
+
+          if [[ "$KSU_MODE" == "ksu" ]]; then
+            if [[ "$KSU_FLAVOR" != "generic" ]]; then
+              for opt in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+                         KSU_SUSFS_SUS_KSTAT KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                         KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SUS_MAP; do
+                check "$opt"
+              done
+            else
+              for opt in KSU KPROBES KPROBE_EVENTS; do
+                check "$opt"
+              done
+            fi
+          fi
+          [[ "$fail" -eq 0 ]] || exit 1
+          unzip -l ./*.zip | grep -q 'kernels/miui/Image' || {
+            echo "::error::刷机包中缺少 kernels/miui/Image"
+            exit 1
+          }
+
+          mkdir -p ../dist
+          cp out/arch/arm64/boot/Image ../dist/Image
+          cp out/arch/arm64/boot/dtb ../dist/dtb
+          cp out/arch/arm64/boot/dtbo.img ../dist/dtbo.img
+          cp "$cfg" ../dist/kernel.config
+          cp build.log ../dist/build.log
+          cp ./*.zip ../dist/
+          git rev-parse HEAD > ../dist/kernel-commit.txt
+          git -C KernelSU rev-parse HEAD > ../dist/ksu-commit.txt 2>/dev/null || echo "unknown" > ../dist/ksu-commit.txt
+          {
+            echo "kernel_repo=$KERNEL_REPO"
+            echo "kernel_ref=$KERNEL_REF"
+            echo "device=$DEVICE"
+            echo "ksu_mode=$KSU_MODE"
+            echo "ksu_flavor=$KSU_FLAVOR"
+            echo "ksu_repo=$KSU_REPO"
+            if [[ "$KSU_FLAVOR" == "bakasu" ]]; then
+              echo "ksu_ref=$BAKASU_REF"
+            else
+              echo "ksu_ref=$KSU_REF"
+            fi
+            echo "cgroup_v2=$CGROUP_V2"
+          } > ../dist/build-info.txt
+
+      - name: Download matching manager APK
+        if: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          repo="${MANAGER_REPO:-$KSU_REPO}"
+          api="https://api.github.com/repos/${repo}/releases"
+          url=""
+          if [[ "$KSU_REF" =~ ^v[0-9] ]]; then
+            url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                  "${api}/tags/${KSU_REF}" 2>/dev/null \
+                  | jq -r '[.assets[]?.browser_download_url | select(test("\\.apk$"; "i"))][0] // empty' || true)
+          fi
+          if [[ -z "$url" ]]; then
+            url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                  "${api}/latest" 2>/dev/null \
+                  | jq -r '[.assets[]?.browser_download_url | select(test("\\.apk$"; "i"))][0] // empty' || true)
+          fi
+          mkdir -p dist/manager
+          if [[ -n "$url" ]]; then
+            echo "Downloading $url"
+            curl -fL --retry 3 "$url" -o "dist/manager/$(basename "$url")"
+            ls -lh dist/manager
+          else
+            echo "::warning::${repo} 没有可下载的 release APK（BakaSU 等分支无 release），跳过管理器下载"
+          fi
+
+      - name: Checksums and summary
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./* 2>/dev/null | grep -v 'SHA256SUMS' > SHA256SUMS || true
+          if [[ "$KSU_FLAVOR" == "bakasu" ]]; then
+            ksu_desc="BakaSU@${BAKASU_REF}"
+          else
+            ksu_desc="${KSU_REPO}@${KSU_REF}"
+          fi
+          {
+            echo "## alioth kernel build"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 内核 | \`${KERNEL_REPO}@${KERNEL_REF}\` |"
+            echo "| 设备 | \`${DEVICE}\` |"
+            echo "| KSU | \`${KSU_MODE}\` / \`${KSU_FLAVOR}\` / \`${ksu_desc}\` |"
+            echo "| cgroup v2 | \`${CGROUP_V2}\` |"
+            echo ""
+            echo "产物：刷机 zip、Image、dtb、dtbo.img、kernel.config、build.log、管理器 APK（若有）。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alioth-kernel-${{ 'ksu' }}-${{ 'susfs' }}-${{ github.run_number }}
+          path: |
+            dist/*
+          if-no-files-found: warn
