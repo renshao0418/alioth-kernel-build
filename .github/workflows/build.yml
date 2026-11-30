@@ -11,10 +11,11 @@ on:
           - none
         default: ksu
       ksu_flavor:
-        description: "generic=任意 KSU 仓库/分支（kernel/setup.sh）；bakasu=参考仓库固定 BakaSU（含 SuSFS + KPM）"
+        description: "generic=普通 KSU；susfs=任意支持 SuSFS 的 KSU 分支（含 KPM/隐藏选项）；bakasu=固定 BakaSU（参考仓库方案）"
         type: choice
         options:
           - generic
+          - susfs
           - bakasu
         default: generic
       ksu_repo:
@@ -167,7 +168,7 @@ jobs:
 
       - name: Backport SuSFS process flags (4.19)
         working-directory: kernel
-        if: inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor == 'bakasu' || inputs.ksu_patch == 'susfs-419')
+        if: inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor != 'generic' || inputs.ksu_patch == 'susfs-419')
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "$SUSFS_PATCH_URL" -o /tmp/patch-susfs-419.patch
@@ -204,8 +205,8 @@ jobs:
               sys.exit("build-miui.sh 结构变化：找不到 AnyKernel3 clone 行")
           s = s.replace(old_clone, 'cp -a "%s" anykernel' % os.environ["AK3_DIR"])
 
-          # 2) 非 BakaSU 分支使用最小 KSU 配置，避免依赖 SuSFS/KPM 选项
-          if os.environ["KSU_FLAVOR"] != "bakasu":
+          # 2) generic 分支使用最小 KSU 配置；susfs/bakasu 保留 SuSFS 配置块
+          if os.environ["KSU_FLAVOR"] == "generic":
               pat = re.compile(
                   r"if \[ \$KSU_ENABLE -eq 1 \]; then\n"
                   r"    scripts/config --file out/\.config \\\n"
@@ -289,7 +290,7 @@ jobs:
           fi
 
           if [[ "$KSU_MODE" == "ksu" ]]; then
-            if [[ "$KSU_FLAVOR" == "bakasu" ]]; then
+            if [[ "$KSU_FLAVOR" != "generic" ]]; then
               for opt in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
                          KSU_SUSFS_SUS_KSTAT KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                          KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SUS_MAP; do
