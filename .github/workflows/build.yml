@@ -153,17 +153,21 @@ jobs:
             test -f KernelSU/kernel/feature/selinux_hide.c
             git -C KernelSU rev-parse HEAD
           else
-            setup_url="https://raw.githubusercontent.com/${KSU_REPO}/${KSU_REF}/kernel/setup.sh"
-            echo "Fetching $setup_url"
-            curl -fsSL --retry 3 "$setup_url" -o /tmp/ksu-setup.sh
-            bash /tmp/ksu-setup.sh "$KSU_REF"
-            test -e drivers/kernelsu || { echo "::error::KernelSU 集成失败：drivers/kernelsu 不存在"; exit 1; }
-            if [[ -d KernelSU/.git ]]; then
-              git -C KernelSU fetch --depth=1 origin "$KSU_REF" 2>/dev/null || true
-              git -C KernelSU checkout -f "$KSU_REF" 2>/dev/null || \
-                git -C KernelSU checkout -f FETCH_HEAD 2>/dev/null || true
+            # 部分 KSU 分支的 setup.sh 会把仓库 clone 成以仓库名命名的目录，
+            # 随后却 cd KernelSU 导致失败；这里统一手动集成，兼容分支/标签/提交。
+            if ! git clone --depth=1 --branch "$KSU_REF" \
+                 "https://github.com/${KSU_REPO}.git" KernelSU; then
+              rm -rf KernelSU
+              git clone "https://github.com/${KSU_REPO}.git" KernelSU
+              git -C KernelSU checkout "$KSU_REF"
             fi
-            git -C KernelSU rev-parse HEAD 2>/dev/null || true
+            test -d KernelSU/kernel || { echo "::error::${KSU_REPO}@${KSU_REF} 缺少 kernel/ 目录"; exit 1; }
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -qF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+              printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+              printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+            git -C KernelSU rev-parse HEAD
           fi
 
       - name: Backport SuSFS process flags (4.19)
