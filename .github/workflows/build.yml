@@ -76,7 +76,7 @@ concurrency:
 
 jobs:
   build:
-    name: ${{ inputs.device }} / KSU=${{ inputs.ksu_mode == 'ksu' && format('{0}@{1}', inputs.ksu_repo, inputs.ksu_ref) || 'none' }}
+    name: ${{ inputs.device }} / KSU=${{ inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor == 'bakasu' && 'BakaSU' || format('{0}@{1}', inputs.ksu_repo, inputs.ksu_ref)) || 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
@@ -185,7 +185,7 @@ jobs:
           fi
 
           CGROUP_V2="$CGROUP_V2" KSU_MODE="$KSU_MODE" KSU_FLAVOR="$KSU_FLAVOR" \
-          KPM_PATCH="$KPM_PATCH" python3 - <<'PY'
+          KPM_PATCH="$KPM_PATCH" AK3_DIR="$GITHUB_WORKSPACE/ci/ak3" python3 - <<'PY'
           import os, re, sys
 
           path = "build-miui.sh"
@@ -196,6 +196,13 @@ jobs:
           if old_fetch not in s:
               sys.exit("build-miui.sh 结构变化：找不到 ReSukiSU 拉取行")
           s = s.replace(old_fetch, 'echo "KernelSU already integrated by workflow"')
+
+          # 1.5) 原 AstideLabs/AnyKernel3 仓库已删除，改用本仓库内置的 AK3
+          old_clone = ('git clone https://github.com/AstideLabs/AnyKernel3 '
+                       '-b master --single-branch --depth=1 anykernel')
+          if old_clone not in s:
+              sys.exit("build-miui.sh 结构变化：找不到 AnyKernel3 clone 行")
+          s = s.replace(old_clone, 'cp -a "%s" anykernel' % os.environ["AK3_DIR"])
 
           # 2) 非 BakaSU 分支使用最小 KSU 配置，避免依赖 SuSFS/KPM 选项
           if os.environ["KSU_FLAVOR"] != "bakasu":
@@ -210,8 +217,10 @@ jobs:
               if n != 1:
                   sys.exit("build-miui.sh 结构变化：找不到 KSU 配置块")
 
-          # 3) 不需要 KPM 时整块跳过 patch_linux，避免误删 Image
-          if os.environ["KPM_PATCH"] != "true":
+          # 3) 不需要 KPM 时整块跳过 patch_linux，避免误删 Image；BakaSU 与参考仓库一致强制启用
+          kpm_skip = (os.environ["KPM_PATCH"] != "true"
+                      and os.environ["KSU_FLAVOR"] != "bakasu")
+          if kpm_skip:
               start = s.find("# Patch for SukiSU KPM support.")
               if start != -1:
                   end = s.find("cd -", start)
@@ -235,8 +244,9 @@ jobs:
 
           checks = [
               "KernelSU already integrated by workflow",
+              'cp -a "%s" anykernel' % os.environ["AK3_DIR"],
               "make $MAKE_ARGS olddefconfig" if os.environ["CGROUP_V2"] == "true" else None,
-              "KPM patch skipped" if os.environ["KPM_PATCH"] != "true" else None,
+              "KPM patch skipped" if kpm_skip else None,
           ]
           for c in checks:
               if c and c not in s:
@@ -292,6 +302,10 @@ jobs:
             fi
           fi
           [[ "$fail" -eq 0 ]] || exit 1
+          unzip -l ./*.zip | grep -q 'kernels/miui/Image' || {
+            echo "::error::刷机包中缺少 kernels/miui/Image"
+            exit 1
+          }
 
           mkdir -p ../dist
           cp out/arch/arm64/boot/Image ../dist/Image
@@ -309,7 +323,11 @@ jobs:
             echo "ksu_mode=$KSU_MODE"
             echo "ksu_flavor=$KSU_FLAVOR"
             echo "ksu_repo=$KSU_REPO"
-            echo "ksu_ref=$KSU_REF"
+            if [[ "$KSU_FLAVOR" == "bakasu" ]]; then
+              echo "ksu_ref=$BAKASU_REF"
+            else
+              echo "ksu_ref=$KSU_REF"
+            fi
             echo "cgroup_v2=$CGROUP_V2"
           } > ../dist/build-info.txt
 
@@ -346,6 +364,11 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum ./* 2>/dev/null | grep -v 'SHA256SUMS' > SHA256SUMS || true
+          if [[ "$KSU_FLAVOR" == "bakasu" ]]; then
+            ksu_desc="BakaSU@${BAKASU_REF}"
+          else
+            ksu_desc="${KSU_REPO}@${KSU_REF}"
+          fi
           {
             echo "## alioth kernel build"
             echo ""
@@ -353,7 +376,7 @@ jobs:
             echo "| --- | --- |"
             echo "| 内核 | \`${KERNEL_REPO}@${KERNEL_REF}\` |"
             echo "| 设备 | \`${DEVICE}\` |"
-            echo "| KSU | \`${KSU_MODE}\` / \`${KSU_FLAVOR}\` / \`${KSU_REPO}@${KSU_REF}\` |"
+            echo "| KSU | \`${KSU_MODE}\` / \`${KSU_FLAVOR}\` / \`${ksu_desc}\` |"
             echo "| cgroup v2 | \`${CGROUP_V2}\` |"
             echo ""
             echo "产物：刷机 zip、Image、dtb、dtbo.img、kernel.config、build.log、管理器 APK（若有）。"
