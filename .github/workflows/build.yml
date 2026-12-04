@@ -180,6 +180,99 @@ jobs:
           git apply /tmp/patch-susfs-419.patch
           grep -q '#define TIF_PROC_NO_SU 34' include/linux/susfs_def.h
 
+      - name: Add SuSFS compat stubs missing in kernel
+        working-directory: kernel
+        if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor != 'generic'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys, os
+
+          defh = "include/linux/susfs_def.h"
+          declf = "include/linux/susfs.h"
+          srcf = "fs/susfs.c"
+
+          for f in (defh, declf, srcf):
+              if not os.path.exists(f):
+                  print("未找到 %s，跳过 SuSFS 兼容桩（可能是 generic 内核）" % f)
+                  sys.exit(0)
+
+          defs_src = open(defh, encoding="utf-8").read()
+          decl_src = open(declf, encoding="utf-8").read()
+
+          # 内核缺少的命令号：Nova/ReSukiSU/BakaSU 新版依赖，仅用于让 switch 能编译
+          cmd_macros = {
+              "CMD_SUSFS_SET_SUS_PATH_UID_FILTER": "0x55554",
+              "CMD_SUSFS_SET_PRIORITY_UID_FILTER": "0x555e5",
+          }
+          missing_cmds = [k for k in cmd_macros if ("#define %s " % k) not in defs_src]
+
+          # 内核缺少的函数：Nova 新版依赖
+          missing_funcs = []
+          for name, decl in [
+              ("susfs_set_sus_path_uid_filter", "void susfs_set_sus_path_uid_filter(void __user **user_info);"),
+              ("susfs_set_priority_uid_filter", "void susfs_set_priority_uid_filter(void __user **user_info);"),
+              ("susfs_parse_sus_path_app_strings", "void susfs_parse_sus_path_app_strings(void);"),
+              ("susfs_parse_priority_app_strings", "void susfs_parse_priority_app_strings(void);"),
+              ("susfs_add_sus_type", "int susfs_add_sus_type(const char *secctx, u32 type_value);"),
+              ("susfs_add_sus_avd_allowed_by_type", "int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);"),
+          ]:
+              if not re.search(r"\b%s\s*\(" % name, decl_src):
+                  missing_funcs.append((name, decl))
+
+          if not missing_cmds and not missing_funcs:
+              print("内核 SuSFS 已提供全部所需接口，无需补桩")
+              sys.exit(0)
+
+          # 1) 向 susfs_def.h 末尾的 #endif 之前插入命令号
+          if missing_cmds:
+              block = "\n/* ==== KSU build compat: command ids absent in this kernel susfs ==== */\n"
+              for k in missing_cmds:
+                  block += "#ifndef %s\n#define %s %s\n#endif\n" % (k, k, cmd_macros[k])
+              idx = defs_src.rstrip().rfind("#endif")
+              if idx == -1:
+                  sys.exit("susfs_def.h 结构异常：找不到结尾 #endif")
+              defs_src = defs_src[:idx] + block + defs_src[idx:]
+              open(defh, "w", encoding="utf-8").write(defs_src)
+
+          # 2) 向 susfs.h 末尾的 #endif 之前插入声明
+          if missing_funcs:
+              block = "\n/* ==== KSU build compat: no-op declarations (kernel lacks these) ==== */\n"
+              block += "\n".join(d for _, d in missing_funcs) + "\n"
+              idx = decl_src.rstrip().rfind("#endif")
+              if idx == -1:
+                  sys.exit("susfs.h 结构异常：找不到结尾 #endif")
+              decl_src = decl_src[:idx] + block + decl_src[idx:]
+              open(declf, "w", encoding="utf-8").write(decl_src)
+
+          # 3) 向 fs/susfs.c 追加空实现，避免链接期 undefined reference
+          if missing_funcs:
+              stubs = {"susfs_set_sus_path_uid_filter": "void susfs_set_sus_path_uid_filter(void __user **user_info) { (void)user_info; }",
+                       "susfs_set_priority_uid_filter": "void susfs_set_priority_uid_filter(void __user **user_info) { (void)user_info; }",
+                       "susfs_parse_sus_path_app_strings": "void susfs_parse_sus_path_app_strings(void) { }",
+                       "susfs_parse_priority_app_strings": "void susfs_parse_priority_app_strings(void) { }",
+                       "susfs_add_sus_type": "int susfs_add_sus_type(const char *secctx, u32 type_value) { (void)secctx; (void)type_value; return 0; }",
+                       "susfs_add_sus_avd_allowed_by_type": "int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed) { (void)s_type; (void)t_type; (void)c_type; (void)orig_avd_allowed; return 0; }"}
+              with open(srcf, "a", encoding="utf-8") as fp:
+                  fp.write("\n/* ==== KSU build compat: no-op stubs (kernel susfs lacks these) ==== */\n")
+                  for name, _ in missing_funcs:
+                      fp.write(stubs[name] + "\n")
+
+          print("已补 SuSFS 兼容桩：命令=%s 函数=%s" % (
+              ", ".join(missing_cmds) or "无",
+              ", ".join(n for n, _ in missing_funcs) or "无"))
+
+          # 4) 校验：命令号已定义、声明已插入
+          final_defs = open(defh, encoding="utf-8").read()
+          for k in missing_cmds:
+              if ("#define %s " % k) not in final_defs:
+                  sys.exit("校验失败：%s 未写入" % k)
+          final_decl = open(declf, encoding="utf-8").read()
+          for name, _ in missing_funcs:
+              if not re.search(r"\b%s\s*\(" % name, final_decl):
+                  sys.exit("校验失败：%s 声明未写入" % name)
+          PY
+
       - name: Prepare build script
         working-directory: kernel
         run: |
