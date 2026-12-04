@@ -98,6 +98,15 @@ jobs:
           grep -n 'ksu-setup' build_kernel.sh
           echo "AK3 已替换为酷安版（kernels/miui/）："
           grep -n 'ak3' build_kernel.sh
+          # 关闭 Baseband-guard（BBG）：4.19 老式 LSM 在 HyperOS 4 上极易 bootloop，先排除该变量
+          perl -0pi -e 's{^.*Baseband-guard/raw/main/setup\.sh.*$}{echo "[*] Baseband-guard disabled by CI (HyperOS 4 compat)"}mg' build_kernel.sh
+          perl -0pi -e 's{^.*security/Kconfig.*$}{echo "[*] skip baseband_guard LSM patch (BBG disabled)"}mg' build_kernel.sh
+          perl -0pi -e 's{^.*-e BBG.*$}{echo "[*] BBG disabled by CI (HyperOS 4 compat)"}mg' build_kernel.sh
+          ! grep -q 'Baseband-guard/raw/main/setup.sh' build_kernel.sh
+          ! grep -q 'security/Kconfig' build_kernel.sh
+          ! grep -q -- '-e BBG' build_kernel.sh
+          echo "BBG 已关闭："
+          grep -n 'disabled by CI\|skip baseband_guard' build_kernel.sh
 
       - name: Prepare build host
         run: |
@@ -278,6 +287,10 @@ jobs:
                        KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SUS_MAP; do
               check "$opt"
             done
+            if grep -qx 'CONFIG_BBG=y' "$cfg"; then
+              echo "::error::Baseband-guard 未关闭（CONFIG_BBG=y），预期本次构建已禁用 BBG"
+              fail=1
+            fi
           fi
           [[ "$fail" -eq 0 ]] || exit 1
           unzip -l ./*.zip | grep -Eq 'kernels/(miui|aosp)/Image|kernels/Image' || {
