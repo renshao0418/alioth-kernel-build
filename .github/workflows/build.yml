@@ -55,13 +55,17 @@ on:
         required: false
         default: coolzyd9107/android_kernel_xiaomi_sm8250
       kernel_ref:
-        description: "内核分支/标签/提交"
+        description: "内核分支/标签/提交（默认 android17-aptusitu，适配 HyperOS 4 / Android 17）"
         required: false
-        default: e001a3a3e5fdf424bcb83b3ce285d1eb3c114fdd
+        default: e1eaf6379deee670d45d041d0ebe4e53995c69f9
       device:
         description: "设备代号（defconfig 前缀）"
         required: false
         default: alioth
+      defconfig:
+        description: "内核 defconfig 名称，留空则用 ${device}_defconfig；HyperOS 可试 alioth_stock-defconfig"
+        required: false
+        default: ""
       manager_repo:
         description: "管理器 APK 来源仓库，留空则用 ksu_repo；无 release 时自动跳过"
         required: false
@@ -101,6 +105,7 @@ jobs:
       KERNEL_REPO: ${{ inputs.kernel_repo }}
       KERNEL_REF: ${{ inputs.kernel_ref }}
       DEVICE: ${{ inputs.device }}
+      DEFCONFIG_NAME: ${{ inputs.defconfig }}
       MANAGER_REPO: ${{ inputs.manager_repo }}
       BUILD_NAME: ${{ inputs.build_name }}
       CGROUP_V2: ${{ inputs.cgroup_v2 }}
@@ -356,11 +361,18 @@ jobs:
                       sys.exit("build-miui.sh 结构变化：无法定位 KPM 补丁块")
                   s = s[:start] + ": # KPM patch skipped\n" + s[fi + 3:]
 
-          # 4) 在 defconfig 之后注入 cgroup v2 片段并 olddefconfig
+          # 4) defconfig 名称可覆盖（不同 ROM/分支配置不同）
+          marker = "make $MAKE_ARGS ${TARGET_DEVICE}_defconfig"
+          if s.count(marker) != 1:
+              sys.exit("build-miui.sh 结构变化：找不到 defconfig 行")
+          dc = (os.environ.get("DEFCONFIG_NAME") or "").strip()
+          if dc:
+              s = s.replace(marker, "make $MAKE_ARGS %s" % dc, 1)
+              marker = "make $MAKE_ARGS %s" % dc
+              print("defconfig override: %s" % dc)
+
+          # 5) 在 defconfig 之后注入 cgroup v2 片段并 olddefconfig
           if os.environ["CGROUP_V2"] == "true":
-              marker = "make $MAKE_ARGS ${TARGET_DEVICE}_defconfig"
-              if s.count(marker) != 1:
-                  sys.exit("build-miui.sh 结构变化：找不到 defconfig 行")
               s = s.replace(
                   marker,
                   marker + "\ncat .ci-extra.config >> out/.config\nmake $MAKE_ARGS olddefconfig",
