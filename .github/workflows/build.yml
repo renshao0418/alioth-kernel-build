@@ -438,16 +438,24 @@ jobs:
           repo="${MANAGER_REPO:-$KSU_REPO}"
           api="https://api.github.com/repos/${repo}/releases"
           url=""
+
+          # 优先按标签找（仅当 ksu_ref 是版本标签）
           if [[ "$KSU_REF" =~ ^v[0-9] ]]; then
             url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
                   "${api}/tags/${KSU_REF}" 2>/dev/null \
                   | jq -r '[.assets[]?.browser_download_url | select(test("\\.apk$"; "i"))][0] // empty' || true)
           fi
+
+          # 回退：遍历 release 列表，兼容只有 pre-release 的分支（/latest 会 404）
           if [[ -z "$url" ]]; then
-            url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-                  "${api}/latest" 2>/dev/null \
-                  | jq -r '[.assets[]?.browser_download_url | select(test("\\.apk$"; "i"))][0] // empty' || true)
+            assets=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                  "${api}?per_page=30" 2>/dev/null \
+                  | jq -r '.[] | select(.draft|not) | .assets[]? | select(.name|test("\\.apk$"; "i")) | .browser_download_url' 2>/dev/null || true)
+            url=$(printf '%s\n' "$assets" | grep -i 'arm64-v8a' | head -n1 || true)
+            [[ -n "$url" ]] || url=$(printf '%s\n' "$assets" | grep -i 'universal' | head -n1 || true)
+            [[ -n "$url" ]] || url=$(printf '%s\n' "$assets" | grep -i '\.apk$' | head -n1 || true)
           fi
+
           mkdir -p dist/manager
           if [[ -n "$url" ]]; then
             echo "Downloading $url"
