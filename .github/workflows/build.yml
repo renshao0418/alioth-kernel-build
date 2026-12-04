@@ -107,6 +107,12 @@ jobs:
           ! grep -q -- '-e BBG' build_kernel.sh
           echo "BBG 已关闭："
           grep -n 'disabled by CI\|skip baseband_guard' build_kernel.sh
+          # 关闭 Nova inline hook：其在 4.19 vfs_statx 路径裸读用户指针导致 ksud 触发 kernel panic（ramoops 实锤），
+          # 禁用后 Nova 退回 syscall 表 hook，用 copy_from_user 安全访问用户指针
+          perl -0pi -e 's{\Q-e KSU_SUSFS\E}{-e KSU_SUSFS \\\n            -d KSU_SUSFS_INLINE_HOOK}' build_kernel.sh
+          grep -q -- '-d KSU_SUSFS_INLINE_HOOK' build_kernel.sh
+          echo "INLINE_HOOK 已关闭："
+          grep -n -- '-d KSU_SUSFS_INLINE_HOOK' build_kernel.sh
 
       - name: Prepare build host
         run: |
@@ -289,6 +295,10 @@ jobs:
             done
             if grep -qx 'CONFIG_BBG=y' "$cfg"; then
               echo "::error::Baseband-guard 未关闭（CONFIG_BBG=y），预期本次构建已禁用 BBG"
+              fail=1
+            fi
+            if grep -qx 'CONFIG_KSU_SUSFS_INLINE_HOOK=y' "$cfg"; then
+              echo "::error::Nova inline hook 未关闭（CONFIG_KSU_SUSFS_INLINE_HOOK=y），4.19 上会 panic"
               fail=1
             fi
           fi
