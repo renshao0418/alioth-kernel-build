@@ -18,6 +18,13 @@ on:
           - susfs
           - bakasu
         default: generic
+      ksu_impl:
+        description: "上游 build_kernel.sh 模式下拉取哪个 KSU：resukisu=ReSukiSU（脚本默认）；nova=SukiSU-Nova builtin-new"
+        type: choice
+        options:
+          - resukisu
+          - nova
+        default: resukisu
       ksu_preset:
         description: "KSU 预设（仓库+引用成对选择）；选 custom 时才使用下面 ksu_repo / ksu_ref"
         type: choice
@@ -96,6 +103,7 @@ jobs:
     timeout-minutes: 300
     env:
       KSU_MODE: ${{ inputs.ksu_mode }}
+      KSU_IMPL: ${{ inputs.ksu_impl }}
       KSU_FLAVOR: ${{ inputs.ksu_flavor }}
       KSU_PRESET: ${{ inputs.ksu_preset }}
       KSU_REPO: ${{ inputs.ksu_repo }}
@@ -134,6 +142,16 @@ jobs:
           else
             echo "UPSTREAM_SCRIPT=false" >> "$GITHUB_ENV"
           fi
+
+      - name: Switch KSU implementation
+        if: env.UPSTREAM_SCRIPT == 'true' && inputs.ksu_mode == 'ksu' && inputs.ksu_impl == 'nova'
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's{\Qcurl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash\E}{curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin-new/kernel/setup.sh" -o /tmp/ksu-setup.sh && sh /tmp/ksu-setup.sh builtin-new}' build_kernel.sh
+          grep -q 'SukiSU-Nova' build_kernel.sh
+          echo "已切换到 SukiSU-Nova builtin-new："
+          grep -n 'ksu-setup' build_kernel.sh
 
       - name: Checkout pinned BakaSU
         if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor == 'bakasu' && env.UPSTREAM_SCRIPT != 'true'
@@ -225,7 +243,7 @@ jobs:
 
       - name: Add SuSFS compat stubs missing in kernel
         working-directory: kernel
-        if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor != 'generic' && env.UPSTREAM_SCRIPT != 'true'
+        if: inputs.ksu_mode == 'ksu' && ((env.UPSTREAM_SCRIPT != 'true' && inputs.ksu_flavor != 'generic') || (env.UPSTREAM_SCRIPT == 'true' && inputs.ksu_impl == 'nova'))
         run: |
           set -euo pipefail
           python3 - <<'PY'
