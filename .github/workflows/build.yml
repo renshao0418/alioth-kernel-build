@@ -27,7 +27,7 @@ on:
           - "tiann/KernelSU@v0.9.5"
           - "SukiSU-Nova/SukiSU-Nova@v3.0.0"
           - "custom"
-        default: "ReSukiSU/ReSukiSU@main"
+        default: "SukiSU-Nova/SukiSU-Nova@builtin-new"
       ksu_repo:
         description: "自定义 KSU 仓库（仅 ksu_preset=custom 时生效），如 tiann/KernelSU、ReSukiSU/ReSukiSU"
         required: false
@@ -35,7 +35,7 @@ on:
       ksu_ref:
         description: "自定义分支/标签/提交（仅 ksu_preset=custom 时生效），如 v0.9.5、main"
         required: false
-        default: v0.9.5
+        default: main
       ksu_patch:
         description: "generic 模式额外补丁；只有内核/KSU 自带 SuSFS 时才选 susfs-419"
         type: choice
