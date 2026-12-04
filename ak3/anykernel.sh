@@ -18,7 +18,9 @@ supported.vendorpatchlevels=
 '; } # end properties
 
 ### AnyKernel install
-BLOCK=/dev/block/bootdevice/by-name/boot;
+# 尊重启动器（如 KernelFlasher）通过环境传入的 BLOCK，避免覆盖成宿主看不到的节点
+[ "$BLOCK" ] || BLOCK="$BOOTIMAGE";
+[ "$BLOCK" ] || BLOCK=/dev/block/bootdevice/by-name/boot;
 IS_SLOT_DEVICE=auto;
 RAMDISK_COMPRESSION=auto;
 PATCH_VBMETA_FLAG=auto;
@@ -36,6 +38,20 @@ fi;
 
 split_boot;
 flash_boot;
-[ -f "$home/dtbo" ] && flash_generic dtbo;
+
+# 部分启动器（如 KernelFlasher）看不到 /dev/block，dtbo 探测会直接 abort，
+# 这里先确认节点存在再刷，否则跳过并提示单独刷 dtbo.img
+if [ -f "$home/dtbo" ]; then
+  dtbo_dev="";
+  for p in /dev/block/bootdevice/by-name/dtbo /dev/block/by-name/dtbo \
+           /dev/block/platform/*/by-name/dtbo /dev/block/platform/*/*/by-name/dtbo; do
+    if [ -e "$p" ]; then dtbo_dev=$p; break; fi;
+  done;
+  if [ "$dtbo_dev" ]; then
+    flash_generic dtbo;
+  else
+    ui_print " " "  - dtbo 分区不可见，已跳过 dtbo（请用刷机工具单独刷 dtbo.img）";
+  fi;
+fi;
 
 ui_print "  -> alioth kernel installed. Reboot to apply.";

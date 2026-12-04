@@ -405,6 +405,9 @@ flash_boot() {
   elif [ "$customdd" ]; then
     dd if=/dev/zero of=$block $customdd 2>/dev/null;
     dd if=boot-new.img of=$block $customdd;
+  elif [ -f "$block" ]; then
+    # BLOCK 指向的是 boot.img 文件而非块设备时，用 dd 覆盖写，避免 cat /dev/zero 无限写入
+    dd if=boot-new.img of=$block conv=notrunc 2>/dev/null;
   else
     cat boot-new.img /dev/zero > $block 2>/dev/null || true;
   fi;
@@ -750,6 +753,13 @@ reset_ak() {
 # setup_ak
 setup_ak() {
   local blockfiles parttype name part mtdmount mtdpart mtdname target;
+
+  # 优先使用 anykernel.sh / 启动器传入的 BLOCK（可能是块设备，也可能是 boot.img 文件）
+  # 这是 osm0sis 官方 AK3 的行为；本版本缺少该逻辑会导致 KernelFlasher 等环境探测失败
+  if [ "$BLOCK" ]; then
+    block=$(echo $BLOCK | cut -d\  -f1);
+    customdd=$(echo $BLOCK | cut -d\  -f2-);
+  fi;
 
   # slot detection enabled by is_slot_device=1 or auto (from anykernel.sh)
   case $is_slot_device in
