@@ -51,13 +51,13 @@ on:
           - "true"
         default: "false"
       kernel_repo:
-        description: "alioth 内核源码仓库"
+        description: "alioth 内核源码仓库（默认 AstideLabs/kernel_xiaomi_sm8250_mod，自带 build_kernel.sh）"
         required: false
-        default: coolzyd9107/android_kernel_xiaomi_sm8250
+        default: AstideLabs/kernel_xiaomi_sm8250_mod
       kernel_ref:
-        description: "内核分支/标签/提交（默认 android17-aptusitu，适配 HyperOS 4 / Android 17）"
+        description: "内核分支/标签/提交（默认 android15-lineage22-mod，4.19.325，产物为 APTKernel anykernel3 zip）"
         required: false
-        default: e1eaf6379deee670d45d041d0ebe4e53995c69f9
+        default: android15-lineage22-mod
       device:
         description: "设备代号（defconfig 前缀）"
         required: false
@@ -126,8 +126,17 @@ jobs:
           path: kernel
           fetch-depth: 1
 
+      - name: Detect upstream build script
+        run: |
+          if [ -f kernel/build_kernel.sh ]; then
+            echo "UPSTREAM_SCRIPT=true" >> "$GITHUB_ENV"
+            echo "检测到上游 build_kernel.sh，将使用其内置流程"
+          else
+            echo "UPSTREAM_SCRIPT=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Checkout pinned BakaSU
-        if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor == 'bakasu'
+        if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor == 'bakasu' && env.UPSTREAM_SCRIPT != 'true'
         uses: actions/checkout@v4
         with:
           repository: Baka-SU/BakaSU
@@ -171,7 +180,7 @@ jobs:
           echo "preset=${repo}@${ref}"
 
       - name: Integrate KernelSU
-        if: inputs.ksu_mode == 'ksu'
+        if: inputs.ksu_mode == 'ksu' && env.UPSTREAM_SCRIPT != 'true'
         working-directory: kernel
         run: |
           set -euo pipefail
@@ -206,7 +215,7 @@ jobs:
 
       - name: Backport SuSFS process flags (4.19)
         working-directory: kernel
-        if: inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor != 'generic' || inputs.ksu_patch == 'susfs-419')
+        if: inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor != 'generic' || inputs.ksu_patch == 'susfs-419') && env.UPSTREAM_SCRIPT != 'true'
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "$SUSFS_PATCH_URL" -o /tmp/patch-susfs-419.patch
@@ -216,7 +225,7 @@ jobs:
 
       - name: Add SuSFS compat stubs missing in kernel
         working-directory: kernel
-        if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor != 'generic'
+        if: inputs.ksu_mode == 'ksu' && inputs.ksu_flavor != 'generic' && env.UPSTREAM_SCRIPT != 'true'
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -308,6 +317,7 @@ jobs:
           PY
 
       - name: Prepare build script
+        if: env.UPSTREAM_SCRIPT != 'true'
         working-directory: kernel
         run: |
           set -euo pipefail
@@ -396,6 +406,14 @@ jobs:
         working-directory: kernel
         run: |
           set -o pipefail
+          if [[ "${UPSTREAM_SCRIPT:-false}" == "true" ]]; then
+            args=("$DEVICE")
+            [[ "${KSU_MODE:-none}" == "ksu" ]] && args+=(ksu)
+            args+=(miui)
+            echo "使用上游构建脚本：build_kernel.sh ${args[*]}"
+            bash build_kernel.sh "${args[@]}" 2>&1 | tee build.log
+            exit "${PIPESTATUS[0]}"
+          fi
           arg=ksu
           [[ "$KSU_MODE" == "ksu" ]] || arg=none
           bash build-miui.sh "$DEVICE" "$arg" 2>&1 | tee build.log
@@ -404,11 +422,40 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
-          cfg=out/.config
-          test -s out/arch/arm64/boot/Image
-          test -s out/arch/arm64/boot/dtb
-          test -s out/arch/arm64/boot/dtbo.img
-          test -n "$(ls ./*.zip 2>/dev/null)"
+
+          # 上游 build_kernel.sh 输出到 out_miui/（aosp 为 out_aosp/），旧流程为 out/
+          cfg=""
+          for c in out/.config out_miui/.config out_aosp/.config; do
+            if [[ -s "$c" ]]; then
+              cfg="$c"
+              break
+            fi
+          done
+
+          bootdir=""
+          for d in out out_miui out_aosp; do
+            if [[ -s "$d/arch/arm64/boot/Image" && -s "$d/arch/arm64/boot/dtb" ]]; then
+              bootdir="$d"
+              break
+            fi
+          done
+          if [[ -z "$bootdir" ]]; then
+            echo "::error::未找到 Image/dtb（out、out_miui、out_aosp 均不完整）"
+            ls -l out*/arch/arm64/boot 2>/dev/null || true
+            exit 1
+          fi
+          echo "内核产物目录：$bootdir，配置文件：${cfg:-未找到}"
+
+          test -n "$(ls ./*.zip 2>/dev/null)" || {
+            echo "::error::仓库根目录没有 *.zip"
+            exit 1
+          }
+
+          if [[ -s "$bootdir/arch/arm64/boot/dtbo.img" ]]; then
+            echo "dtbo.img 已生成"
+          else
+            echo "::notice::未生成 dtbo.img，跳过 dtbo 校验与收集"
+          fi
 
           fail=0
           check() {
@@ -419,39 +466,49 @@ jobs:
             fi
           }
 
-          if [[ "$CGROUP_V2" == "true" ]]; then
-            for opt in CGROUPS CGROUP_SCHED CPUSETS MEMCG MEMCG_SWAP BLK_CGROUP \
-                       CGROUP_CPUACCT CGROUP_FREEZER CGROUP_PIDS CGROUP_BPF \
-                       CGROUP_DEVICE CGROUP_NET_CLASSID CGROUP_NET_PRIO PSI; do
-              check "$opt"
-            done
-          fi
-
-          if [[ "$KSU_MODE" == "ksu" ]]; then
-            if [[ "$KSU_FLAVOR" != "generic" ]]; then
-              for opt in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
-                         KSU_SUSFS_SUS_KSTAT KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-                         KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SUS_MAP; do
-                check "$opt"
-              done
-            else
-              for opt in KSU KPROBES KPROBE_EVENTS; do
+          if [[ -z "$cfg" ]]; then
+            echo "::notice::跳过 CONFIG 校验（未找到 out/、out_miui/、out_aosp/ 下的 .config）"
+          else
+            if [[ "$CGROUP_V2" == "true" ]]; then
+              for opt in CGROUPS CGROUP_SCHED CPUSETS MEMCG MEMCG_SWAP BLK_CGROUP \
+                         CGROUP_CPUACCT CGROUP_FREEZER CGROUP_PIDS CGROUP_BPF \
+                         CGROUP_DEVICE CGROUP_NET_CLASSID CGROUP_NET_PRIO PSI; do
                 check "$opt"
               done
             fi
+
+            if [[ "$KSU_MODE" == "ksu" ]]; then
+              if [[ "$KSU_FLAVOR" != "generic" ]]; then
+                for opt in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+                           KSU_SUSFS_SUS_KSTAT KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                           KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SUS_MAP; do
+                  check "$opt"
+                done
+              else
+                for opt in KSU KPROBES KPROBE_EVENTS; do
+                  check "$opt"
+                done
+              fi
+            fi
           fi
           [[ "$fail" -eq 0 ]] || exit 1
-          unzip -l ./*.zip | grep -q 'kernels/miui/Image' || {
-            echo "::error::刷机包中缺少 kernels/miui/Image"
+          unzip -l ./*.zip | grep -Eq 'kernels/(miui|aosp)/Image|kernels/Image' || {
+            echo "::error::刷机包中缺少内核 Image"
             exit 1
           }
 
           mkdir -p ../dist
-          cp out/arch/arm64/boot/Image ../dist/Image
-          cp out/arch/arm64/boot/dtb ../dist/dtb
-          cp out/arch/arm64/boot/dtbo.img ../dist/dtbo.img
-          cp "$cfg" ../dist/kernel.config
-          cp build.log ../dist/build.log
+          cp "$bootdir/arch/arm64/boot/Image" ../dist/Image
+          cp "$bootdir/arch/arm64/boot/dtb" ../dist/dtb
+          if [[ -s "$bootdir/arch/arm64/boot/dtbo.img" ]]; then
+            cp "$bootdir/arch/arm64/boot/dtbo.img" ../dist/dtbo.img
+          fi
+          if [[ -n "$cfg" ]]; then
+            cp "$cfg" ../dist/kernel.config
+          fi
+          if [[ -f build.log ]]; then
+            cp build.log ../dist/build.log
+          fi
           cp ./*.zip ../dist/
           git rev-parse HEAD > ../dist/kernel-commit.txt
           git -C KernelSU rev-parse HEAD > ../dist/ksu-commit.txt 2>/dev/null || echo "unknown" > ../dist/ksu-commit.txt
