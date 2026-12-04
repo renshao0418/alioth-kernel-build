@@ -24,12 +24,12 @@ on:
         required: false
         default: ""
       cgroup_v2:
-        description: "强制启用并校验 cgroup v2"
+        description: "校验 cgroup v2（上游 build_kernel.sh 不做注入，建议保持关闭）"
         type: choice
         options:
           - "true"
           - "false"
-        default: "true"
+        default: "false"
 
 permissions:
   contents: read
