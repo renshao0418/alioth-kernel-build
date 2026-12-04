@@ -18,12 +18,22 @@ on:
           - susfs
           - bakasu
         default: generic
+      ksu_preset:
+        description: "KSU 预设（仓库+引用成对选择）；选 custom 时才使用下面 ksu_repo / ksu_ref"
+        type: choice
+        options:
+          - "ReSukiSU/ReSukiSU@main"
+          - "SukiSU-Nova/SukiSU-Nova@builtin-new"
+          - "tiann/KernelSU@v0.9.5"
+          - "SukiSU-Nova/SukiSU-Nova@v3.0.0"
+          - "custom"
+        default: "ReSukiSU/ReSukiSU@main"
       ksu_repo:
-        description: "KSU 仓库（generic 时生效），如 tiann/KernelSU、Baka-SU/BakaSU、ReSukiSU/ReSukiSU"
+        description: "自定义 KSU 仓库（仅 ksu_preset=custom 时生效），如 tiann/KernelSU、ReSukiSU/ReSukiSU"
         required: false
         default: tiann/KernelSU
       ksu_ref:
-        description: "KSU 分支/标签/提交，如 v0.9.5、main、v3.3.1"
+        description: "自定义分支/标签/提交（仅 ksu_preset=custom 时生效），如 v0.9.5、main"
         required: false
         default: v0.9.5
       ksu_patch:
@@ -72,17 +82,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: alioth-${{ github.ref }}-${{ inputs.ksu_repo }}-${{ inputs.ksu_ref }}
+  group: alioth-${{ github.ref }}-${{ inputs.ksu_preset }}-${{ inputs.ksu_repo }}-${{ inputs.ksu_ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: ${{ inputs.device }} / KSU=${{ inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor == 'bakasu' && 'BakaSU' || format('{0}@{1}', inputs.ksu_repo, inputs.ksu_ref)) || 'none' }}
+    name: ${{ inputs.device }} / KSU=${{ inputs.ksu_mode == 'ksu' && (inputs.ksu_flavor == 'bakasu' && 'BakaSU' || (inputs.ksu_preset == 'custom' && format('{0}@{1}', inputs.ksu_repo, inputs.ksu_ref) || inputs.ksu_preset)) || 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
       KSU_MODE: ${{ inputs.ksu_mode }}
       KSU_FLAVOR: ${{ inputs.ksu_flavor }}
+      KSU_PRESET: ${{ inputs.ksu_preset }}
       KSU_REPO: ${{ inputs.ksu_repo }}
       KSU_REF: ${{ inputs.ksu_ref }}
       KSU_PATCH: ${{ inputs.ksu_patch }}
@@ -135,6 +146,24 @@ jobs:
           tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/zyc-clang"
           test -x "$HOME/zyc-clang/bin/clang"
           "$HOME/zyc-clang/bin/clang" --version | head -n 3
+
+      - name: Resolve KSU preset
+        if: inputs.ksu_mode == 'ksu'
+        run: |
+          set -euo pipefail
+          if [[ "$KSU_PRESET" == "custom" ]]; then
+            echo "preset=custom -> ${KSU_REPO}@${KSU_REF}"
+            [[ -n "$KSU_REPO" && -n "$KSU_REF" ]] || {
+              echo "::error::ksu_preset=custom 时必须填写 ksu_repo 和 ksu_ref"; exit 1; }
+            exit 0
+          fi
+          repo="${KSU_PRESET%@*}"
+          ref="${KSU_PRESET##*@}"
+          [[ -n "$repo" && -n "$ref" && "$repo" == */* ]] || {
+            echo "::error::无法解析预设 '${KSU_PRESET}'"; exit 1; }
+          echo "KSU_REPO=$repo" >> "$GITHUB_ENV"
+          echo "KSU_REF=$ref" >> "$GITHUB_ENV"
+          echo "preset=${repo}@${ref}"
 
       - name: Integrate KernelSU
         if: inputs.ksu_mode == 'ksu'
