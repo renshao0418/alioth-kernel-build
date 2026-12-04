@@ -91,8 +91,13 @@ jobs:
             git clone --depth=1 -b builtin-new https://github.com/SukiSU-Nova/SukiSU-Nova KernelSU
           fi
           test -d KernelSU/kernel
+          # 改用酷安版 AnyKernel3（期望 kernels/miui/），替换 liyafe1997 平铺版，避免刷入时内核布局不匹配
+          perl -0pi -e 's{\Qgit clone https://github.com/liyafe1997/AnyKernel3 -b kona --single-branch --depth=1 anykernel\E}{rm -rf anykernel && cp -r ../ci/ak3 anykernel}' build_kernel.sh
+          grep -q '../ci/ak3' build_kernel.sh
           echo "已切换到 SukiSU-Nova builtin-new："
           grep -n 'ksu-setup' build_kernel.sh
+          echo "AK3 已替换为酷安版（kernels/miui/）："
+          grep -n 'ak3' build_kernel.sh
 
       - name: Prepare build host
         run: |
