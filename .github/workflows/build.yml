@@ -150,6 +150,11 @@ jobs:
           set -euo pipefail
           perl -0pi -e 's{\Qcurl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash\E}{curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin-new/kernel/setup.sh" -o /tmp/ksu-setup.sh && sh /tmp/ksu-setup.sh builtin-new}' build_kernel.sh
           grep -q 'SukiSU-Nova' build_kernel.sh
+          # Nova 的 setup.sh 会 clone 到 SukiSU-Nova/ 却 cd KernelSU/，先自行克隆绕过该 bug
+          if [ ! -d KernelSU ]; then
+            git clone --depth=1 -b builtin-new https://github.com/SukiSU-Nova/SukiSU-Nova KernelSU
+          fi
+          test -d KernelSU/kernel
           echo "已切换到 SukiSU-Nova builtin-new："
           grep -n 'ksu-setup' build_kernel.sh
 
