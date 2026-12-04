@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: "alioth 内核源码仓库（默认 AstideLabs/kernel_xiaomi_sm8250_mod，自带 build_kernel.sh）"
+        description: "alioth 内核源码仓库（默认 KirinNova/android_kernel_xiaomi_sm8250，自带 build_kernel.sh）"
         required: false
-        default: AstideLabs/kernel_xiaomi_sm8250_mod
+        default: KirinNova/android_kernel_xiaomi_sm8250
       kernel_ref:
-        description: "内核分支/标签/提交（默认 android15-lineage22-mod，4.19.325，产物为 APTKernel anykernel3 zip）"
+        description: "内核分支/标签/提交（默认 HyperSU，基线 android17 = HyperOS 4，产物为 anykernel3 zip）"
         required: false
-        default: android15-lineage22-mod
+        default: HyperSU
       device:
         description: "设备代号（defconfig 前缀）"
         required: false
@@ -84,35 +84,25 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
-          perl -0pi -e 's{\Qcurl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash\E}{curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin-new/kernel/setup.sh" -o /tmp/ksu-setup.sh && sh /tmp/ksu-setup.sh builtin-new}' build_kernel.sh
+          # 上游（KirinNova/HyperSU）默认拉 HyperSU-Team/HyperSU，这里换成 SukiSU-Nova
+          perl -0pi -e 's{\Qcurl -LSs "https://raw.githubusercontent.com/HyperSU-Team/HyperSU/main/kernel/setup.sh" | bash\E}{curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin-new/kernel/setup.sh" -o /tmp/ksu-setup.sh && sh /tmp/ksu-setup.sh builtin-new}' build_kernel.sh
           grep -q 'SukiSU-Nova' build_kernel.sh
           # Nova 的 setup.sh 会 clone 到 SukiSU-Nova/ 却 cd KernelSU/，先自行克隆绕过该 bug
           if [ ! -d KernelSU ]; then
             git clone --depth=1 -b builtin-new https://github.com/SukiSU-Nova/SukiSU-Nova KernelSU
           fi
           test -d KernelSU/kernel
-          # 改用酷安版 AnyKernel3（期望 kernels/miui/），替换 liyafe1997 平铺版，避免刷入时内核布局不匹配
-          perl -0pi -e 's{\Qgit clone https://github.com/liyafe1997/AnyKernel3 -b kona --single-branch --depth=1 anykernel\E}{rm -rf anykernel && cp -r ../ci/ak3 anykernel}' build_kernel.sh
-          grep -q '../ci/ak3' build_kernel.sh
           echo "已切换到 SukiSU-Nova builtin-new："
           grep -n 'ksu-setup' build_kernel.sh
-          echo "AK3 已替换为酷安版（kernels/miui/）："
-          grep -n 'ak3' build_kernel.sh
-          # 关闭 Baseband-guard（BBG）：4.19 老式 LSM 在 HyperOS 4 上极易 bootloop，先排除该变量
-          perl -0pi -e 's{^.*Baseband-guard/raw/main/setup\.sh.*$}{echo "[*] Baseband-guard disabled by CI (HyperOS 4 compat)"}mg' build_kernel.sh
-          perl -0pi -e 's{^.*security/Kconfig.*$}{echo "[*] skip baseband_guard LSM patch (BBG disabled)"}mg' build_kernel.sh
-          perl -0pi -e 's{^.*-e BBG.*$}{echo "[*] BBG disabled by CI (HyperOS 4 compat)"}mg' build_kernel.sh
-          ! grep -q 'Baseband-guard/raw/main/setup.sh' build_kernel.sh
-          ! grep -q 'security/Kconfig' build_kernel.sh
-          ! grep -q -- '-e BBG' build_kernel.sh
-          echo "BBG 已关闭："
-          grep -n 'disabled by CI\|skip baseband_guard' build_kernel.sh
-          # 关闭 Nova inline hook：其在 4.19 vfs_statx 路径裸读用户指针导致 ksud 触发 kernel panic（ramoops 实锤），
-          # 禁用后 Nova 退回 syscall 表 hook，用 copy_from_user 安全访问用户指针
-          perl -0pi -e 's{\Q-e KSU_SUSFS\E}{-e KSU_SUSFS \\\n            -d KSU_SUSFS_INLINE_HOOK}' build_kernel.sh
-          grep -q -- '-d KSU_SUSFS_INLINE_HOOK' build_kernel.sh
-          echo "INLINE_HOOK 已关闭："
-          grep -n -- '-d KSU_SUSFS_INLINE_HOOK' build_kernel.sh
+          # 关闭 Droidspaces 非 GKI 集成：与 HyperOS 4 无关，且会拉外部 patch 增加不确定性
+          # 同时跳过 configure_droidspaces_non_gki 的强制配置校验（否则会因缺配置而 abort）
+          # 注意：只替换"调用行"，函数定义行保留（锚点带前导空白 + 行尾紧跟引号/括号）
+          perl -0pi -e 's{^integrate_droidspaces_non_gki$}{echo "[*] Droidspaces integration disabled by CI"}mg' build_kernel.sh
+          perl -0pi -e 's{^(\s+)configure_droidspaces_non_gki "\$\{OUT_DIR\}"$}{$1echo "[*] Droidspaces config injection disabled by CI"}mg' build_kernel.sh
+          ! grep -q '^\s*integrate_droidspaces_non_gki\s*$' build_kernel.sh
+          ! grep -q '^\s*configure_droidspaces_non_gki "' build_kernel.sh
+          echo "Droidspaces 已关闭："
+          grep -n 'Droidspaces .* disabled by CI' build_kernel.sh
 
       - name: Prepare build host
         run: |
@@ -293,13 +283,12 @@ jobs:
                        KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SUS_MAP; do
               check "$opt"
             done
-            if grep -qx 'CONFIG_BBG=y' "$cfg"; then
-              echo "::error::Baseband-guard 未关闭（CONFIG_BBG=y），预期本次构建已禁用 BBG"
-              fail=1
-            fi
             if grep -qx 'CONFIG_KSU_SUSFS_INLINE_HOOK=y' "$cfg"; then
-              echo "::error::Nova inline hook 未关闭（CONFIG_KSU_SUSFS_INLINE_HOOK=y），4.19 上会 panic"
-              fail=1
+              echo "::notice::Nova inline hook 已启用（HyperSU 内核树已自带正确的 susfs4ksu stat 补丁）"
+            fi
+            # Baseband-guard 按主人要求保持开启（HyperSU 分支作者已适配），此处仅作记录
+            if grep -qx 'CONFIG_BBG=y' "$cfg"; then
+              echo "::notice::Baseband-guard 已启用（CONFIG_BBG=y），与 HyperSU 分支保持一致"
             fi
           fi
           [[ "$fail" -eq 0 ]] || exit 1
@@ -331,6 +320,9 @@ jobs:
             echo "ksu_repo=$KSU_REPO"
             echo "ksu_ref=$KSU_REF"
             echo "cgroup_v2=$CGROUP_V2"
+            echo "baseband_guard=on"
+            echo "droidspaces=off"
+            echo "susfs_inline_hook=on"
           } > ../dist/build-info.txt
 
       - name: Download matching manager APK
@@ -372,13 +364,16 @@ jobs:
           cd dist
           sha256sum ./* 2>/dev/null | grep -v 'SHA256SUMS' > SHA256SUMS || true
           {
-            echo "## alioth kernel build (SukiSU-Nova)"
+            echo "## alioth kernel build (SukiSU-Nova / HyperOS 4)"
             echo ""
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
             echo "| 内核 | \`${KERNEL_REPO}@${KERNEL_REF}\` |"
             echo "| 设备 | \`${DEVICE}\` |"
             echo "| KSU | \`${KSU_REPO}@${KSU_REF}\` |"
+            echo "| Baseband-guard | 开启 |"
+            echo "| Droidspaces | 关闭 |"
+            echo "| SuSFS inline hook | 开启 |"
             echo "| cgroup v2 | \`${CGROUP_V2}\` |"
             echo ""
             echo "产物：刷机 zip、Image、dtb、dtbo.img、kernel.config、build.log、管理器 APK（若有）。"
